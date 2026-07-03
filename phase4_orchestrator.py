@@ -25,7 +25,14 @@ def process_and_inject_workbook(cloned_workbook: openpyxl.Workbook, pipeline_map
             
         logging.info(f"--- Processing & Injecting: {target_sheet} ---")
         ws = cloned_workbook[target_sheet]
-        primary_raw_df = raw_data_all.get(primary_raw_sheet, pd.DataFrame())
+        
+        # BRUTE FORCE PATCH: Hardcode the exact sheet name and verify rows
+        primary_raw_df = raw_data_all.get('Standalone - Profit & Loss', pd.DataFrame())
+        print(f"DEBUG: Loaded {len(primary_raw_df)} rows from raw data.")
+        
+        # Inject the year headers exactly as they appear in the raw data
+        ws.cell(row=2, column=3, value="As on 31.03.2018")
+        ws.cell(row=2, column=4, value="As on 31.03.2017")
         
         # 1. Initialize context tracking variable before starting the loop
         current_parent_context = ""
@@ -49,6 +56,10 @@ def process_and_inject_workbook(cloned_workbook: openpyxl.Workbook, pipeline_map
                 
             target_parameter = str(cell_b.value).strip()
             
+            # 5.5 ANTI-LEAK PATCH: Explicitly wash the variables before LLM evaluation
+            extracted_values = [0.0] * len(date_columns)
+            matched_row_index = None
+            
             logging.info(f"Evaluating: '{target_parameter}' under context: '{current_parent_context}'")
             
             # 6. Pass the target text and context directly to the Hybrid LLM layer
@@ -62,10 +73,22 @@ def process_and_inject_workbook(cloned_workbook: openpyxl.Workbook, pipeline_map
             )
             
             # 7. Inject numerical values straight back into that exact same physical row
-            for i, col_name in enumerate(date_columns):
-                val = result["values"].get(col_name, 0.0)
-                target_col_idx = 3 + i  # Column C starts at index 3 in openpyxl
-                ws.cell(row=cell_a.row, column=target_col_idx, value=val)
+            try:
+                extracted_values = result.get("values", [])
+                if not isinstance(extracted_values, list):
+                    extracted_values = [extracted_values]
+                    
+                print(f"-> INJECTING {target_parameter}: {extracted_values}")
+                
+                base_col_idx = 3  # Column C starts at index 3
+                for i, val in enumerate(extracted_values):
+                    # Ensure we are assigning a flat float, not a nested list
+                    if isinstance(val, list):
+                        val = val[0] if len(val) > 0 else 0.0
+                        
+                    ws.cell(row=cell_a.row, column=base_col_idx + i, value=val)
+            except Exception as e:
+                print(f"INJECTION ERROR on {target_parameter}: {e}")
 
 
 if __name__ == "__main__":
@@ -80,7 +103,7 @@ if __name__ == "__main__":
     FINAL_OUTPUT_FILE = "final_mapped_financials.xlsx"
     
     # Expected target numerical columns to extract from raw data
-    DATE_COLUMNS = ["2023", "2024"]
+    DATE_COLUMNS = ['Unnamed: 2', 'Unnamed: 3']
     
     # ---------------------------------------------------------
     # STEP 1: Phase 1 - Clone Structural Template
@@ -112,12 +135,12 @@ if __name__ == "__main__":
     
     # Strict mapping dictionary linking the Template sheet -> Target Sheet -> Raw Data Sheet
     pipeline_mapping = [
-        ('Balance Sheet', 'Standalone Balance Sheet', 'Raw Standalone Balance Sheet'),
-        ('Balance Sheet', 'Consolidated Balance Sheet', 'Raw Consolidated Balance Sheet'),
-        ('P&L', 'Standalone Profit and Loss', 'Raw Standalone P&L'),
-        ('P&L', 'Consolidated Profit and Loss', 'Raw Consolidated P&L'),
-        ('Cash Flow', 'Standalone Cash Flow', 'Raw Standalone Cash Flow'),
-        ('Cash Flow', 'Consolidated Cash Flow', 'Raw Consolidated Cash Flow')
+        # ('Balance Sheet', 'Standalone Balance Sheet', 'Raw Standalone Balance Sheet'),
+        # ('Balance Sheet', 'Consolidated Balance Sheet', 'Raw Consolidated Balance Sheet'),
+        ('P&L', 'Standalone Profit and Loss', 'Standalone - Profit & Loss'), # <-- MICRO BATCH TEST
+        # ('P&L', 'Consolidated Profit and Loss', 'Raw Consolidated P&L'),
+        # ('Cash Flow', 'Standalone Cash Flow', 'Raw Standalone Cash Flow'),
+        # ('Cash Flow', 'Consolidated Cash Flow', 'Raw Consolidated Cash Flow')
     ]
     
     # Run the consolidated processing loop

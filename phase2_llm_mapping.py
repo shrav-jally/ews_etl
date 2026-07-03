@@ -1,6 +1,6 @@
 import os
-import time
 import json
+import time
 import pandas as pd
 from thefuzz import process
 from groq import Groq
@@ -8,10 +8,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# Load Groq API Key from environment
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 if not GROQ_API_KEY:
-    raise ValueError("GROQ_API_KEY not found. Set it in the .env file.")
+    raise ValueError("GROQ_API_KEY not found in .env file.")
+
+client = Groq(api_key=GROQ_API_KEY)
 
 def get_top_candidates(raw_sheet: list, target_parameter: str, top_n: int = 10) -> list:
     """
@@ -37,23 +38,22 @@ def get_top_candidates(raw_sheet: list, target_parameter: str, top_n: int = 10) 
         
     return candidates
 
-def evaluate_candidates_with_llm(target_parameter: str, parent_context: str, candidate_rows: list, api_key: str = GROQ_API_KEY) -> dict:
+def evaluate_candidates_with_llm(target_parameter: str, parent_context: str, candidate_rows: list) -> dict:
     """
     Evaluates a small list of candidate rows using a Groq LLM to determine the single 
     best financial match based on semantic meaning and accounting principles.
     
     Strictly returns a JSON structure.
     """
-    client = Groq(api_key=api_key)
-    
-    # 4 & 5: System prompt with strict JSON mode instructions and exact schema
+    # System prompt with strict JSON mode instructions and exact schema
     system_prompt = (
         "You are an expert financial auditor. You will be provided with a target financial line item "
         "and its parent section context, along with a list of candidate rows extracted from a raw financial document.\n"
         "Your task is to carefully review the candidates and select the single best matching row that corresponds "
         "semantically and financially to the target parameter. If an item matches financially but has a completely "
         "different name or a PDF typo, map it correctly based on accounting principles.\n\n"
-        "If absolutely none of the candidates are a valid match, return null for the index.\n\n"
+        "WARNING: You MUST NOT guess. If the candidate is related (e.g. both are expenses) but is NOT the EXACT same concept as the target (e.g. Target is 'Purchases' but candidate is 'Cost of Materials'), YOU MUST RETURN null. DO NOT match related concepts. "
+        "If absolutely none of the candidates are an exact semantic match, you must return null for the index.\n\n"
         "You MUST output your response in valid JSON format matching this exact schema:\n"
         "{\n"
         '  "matched_row_index": <int or null>,\n'
@@ -75,33 +75,33 @@ def evaluate_candidates_with_llm(target_parameter: str, parent_context: str, can
         "Evaluate the candidates and provide the JSON mapping."
     )
     
+    # Strictly enforce Groq rate limits to avoid getting banned
+    time.sleep(2.5)
+    
     try:
-        # Throttle to guarantee max 24 requests per minute (Groq limit: 30 RPM)
-        time.sleep(2.5)
-        
-        # LLM API Call with FORCE JSON MODE
-        chat_completion = client.chat.completions.create(
+        response = client.chat.completions.create(
+            model="llama-3.1-8b-instant",
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt}
             ],
-            model="openai/gpt-oss-120b",
             response_format={"type": "json_object"},
             temperature=0.1
         )
         
-        response_content = chat_completion.choices[0].message.content
-        parsed_json = json.loads(response_content)
+        response_content = response.choices[0].message.content
         
-        return parsed_json
-        
+        try:
+            parsed_json = json.loads(response_content)
+            return parsed_json
+        except Exception as json_e:
+            print(f"EXTRACTION ERROR on {target_parameter}: JSON Parsing Failed - {json_e}")
+            print("RAW LLM OUTPUT:", response_content)
+            raise json_e
+            
     except Exception as e:
-        print(f"Error during Hybrid RAG mapping for '{target_parameter}': {e}")
-        return {
-            "matched_row_index": None,
-            "confidence": 0.0,
-            "reasoning": f"API Error: {str(e)}"
-        }
+        print(f"EXTRACTION ERROR on {target_parameter}: {e}")
+        raise e
 
 if __name__ == "__main__":
     # Test execution for the Hybrid RAG flow
